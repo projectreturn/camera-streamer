@@ -1,4 +1,4 @@
-# camera streamer 4.3 für Android TV / Google TV
+# camera streamer 4.4 für Android TV / Google TV
 
 Native Kamera-App für Android TV / Google TV mit Live-Raster, Vollbildplayer, Kamera-Verwaltung, Fotos und lokalen Videoaufnahmen. Android 6.0 oder neuer wird benötigt. Keine Cloud-Anmeldung erforderlich.
 
@@ -6,11 +6,18 @@ Die Aufnahmegalerie ist in [Bedienung 4.2](docs/Bedienung-camera-streamer-4.2.md
 
 ## Installation und erster Start
 
-Die APK auf dem Android-TV-Gerät installieren, beispielsweise mit adbLink. Beim ersten Start das lokale Netz nach Kameras durchsuchen oder eine Kamera manuell ergänzen. Anschließend unter Einstellungen → Kameras den jeweiligen Kamera-Account hinterlegen. Bei Tapo ist hierfür der lokale Kamera-Account erforderlich, nicht das Cloud-Konto.
+Die [APK aus den GitHub-Releases](https://github.com/projectreturn/camera-streamer/releases/latest) auf dem Android-TV-Gerät installieren, beispielsweise mit adbLink. Beim ersten Start das lokale Netz nach Kameras durchsuchen oder eine Kamera manuell ergänzen. Anschließend unter Einstellungen → Kameras den jeweiligen Kamera-Account hinterlegen. Bei Tapo ist hierfür der lokale Kamera-Account erforderlich, nicht das Cloud-Konto.
 
 RTSP-Pfade sind beispielsweise `rtsp://IP:554/stream1` und `rtsp://IP:554/stream2`. Zugangsdaten ausschließlich in der App eingeben; keine persönlichen Kamera-URLs oder Sicherungen in Git ablegen.
 
 Die bereitgestellte APK ist ein Debug-/Testbuild. Selbst gebaute APKs können einen anderen Signaturschlüssel haben und dann eine vorhandene Installation nicht aktualisieren. Vor einer gegebenenfalls erforderlichen Neuinstallation eine verschlüsselte Sicherung erstellen; Deinstallation entfernt App-Daten.
+
+## Neu in 4.4
+
+- Das Kameraraster merkt sich die letzte Seite und die ausgewählte Kamera.
+- **Einstellungen → Ansicht & Ton → Zoom und Bildposition merken** ist standardmäßig aktiv. Langes **OK** im Vollbild speichert den aktuellen Ausschnitt pro Kamera. Die Rasterkachel verwendet dieselbe Zoomstufe mit zentriertem Bild.
+- Der Kameraeditor startet mit geschlossener Tastatur. Bei bestehenden Kameras speichert er gültige Änderungen an Schaltern und Auswahlfeldern automatisch. Texte werden beim Verlassen des Felds oder der Seite gespeichert. Neue Kameras werden mit **Speichern** angelegt.
+- App-Symbol und TV-Kachel haben keinen hellen Rahmen.
 
 ## Neu in 4.3
 

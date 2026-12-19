@@ -21,10 +21,11 @@ public final class MainActivity extends ViewerActivity {
     private String focusedCamera="";
     private int page,width,layout;
     private boolean resumed,dragging;
+    private boolean rendering,restoreSelection,restoreOnReturn;
     private boolean launchedStart;
     private final Runnable automatic=()->changePage(page+1,false,true);
     private final Runnable settle=()->{
-        if(width>0 && !grids.isEmpty()) changePage(Math.round(pager.getScrollX()/(float)width),false,false);
+        if(!restoreSelection&&width>0&&!grids.isEmpty()) changePage(Math.round(pager.getScrollX()/(float)width),false,false);
     };
     @Override protected void onCreate(Bundle state) { super.onCreate(state); repo=new CameraRepository(this); build(); }
     @Override protected void onResume() {
@@ -35,10 +36,28 @@ public final class MainActivity extends ViewerActivity {
             repo.setSetupComplete(true);
             startActivity(new Intent(this,CameraEditorActivity.class).putExtra("scan_first",true)); return;
         }
+        if(!launchedStart||restoreOnReturn){restoreSelection=true;restoreOnReturn=false;}
         reload();
-        if(!launchedStart){launchedStart=true;String start=repo.option("start","");if(start.equals("favorites")){repo.selectView("");repo.favoritesOnly(true);reload();}else if(start.startsWith("camera:")){Camera c=repo.find(start.substring(7));if(c!=null&&c.enabled)startActivity(new Intent(this,PlayerActivity.class).putExtra(PlayerActivity.EXTRA_IP,c.id));}}
+        if(!launchedStart){
+            launchedStart=true;
+            String start=repo.option("start","");
+            if(start.equals("favorites")){
+                repo.selectView("");
+                repo.favoritesOnly(true);
+                restoreSelection=true;
+                reload();
+            }else if(start.startsWith("camera:")){
+                Camera c=repo.find(start.substring(7));
+                if(c!=null&&c.enabled)openCamera(c);
+            }
+        }
     }
-    @Override protected void onPause() { resumed=false; handler.removeCallbacksAndMessages(null); release(); super.onPause(); }
+    @Override protected void onPause() {
+        resumed=false;
+        handler.removeCallbacksAndMessages(null);
+        release();
+        super.onPause();
+    }
     private void build() {
         LinearLayout root=Ui.column(this); root.setPadding(Ui.dp(this,24),Ui.dp(this,16),Ui.dp(this,24),Ui.dp(this,16)); ViewerStyle.background(root);
         FrameLayout header=new FrameLayout(this);
@@ -62,7 +81,7 @@ public final class MainActivity extends ViewerActivity {
         FrameLayout content=new FrameLayout(this); root.addView(content,new LinearLayout.LayoutParams(-1,0,1));
         pager=new HorizontalScrollView(this){
             @Override protected void onSizeChanged(int w,int h,int oldw,int oldh) { super.onSizeChanged(w,h,oldw,oldh); if(w!=width) {width=w; post(()->reload());} }
-            @Override protected void onScrollChanged(int x,int y,int ox,int oy) { super.onScrollChanged(x,y,ox,oy); handler.removeCallbacks(settle); if(!dragging) handler.postDelayed(settle,220); }
+            @Override protected void onScrollChanged(int x,int y,int ox,int oy) { super.onScrollChanged(x,y,ox,oy); handler.removeCallbacks(settle); if(!dragging&&!restoreSelection) handler.postDelayed(settle,220); }
             @Override public boolean onTouchEvent(MotionEvent event) {
                 if(event.getActionMasked()==MotionEvent.ACTION_DOWN) {dragging=true; handler.removeCallbacks(automatic); handler.removeCallbacks(settle);}
                 boolean handled=super.onTouchEvent(event);
@@ -80,6 +99,15 @@ public final class MainActivity extends ViewerActivity {
         layout=repo.getTileCount(); cameras=repo.liveCameras();
         favorite.setText(repo.favoritesOnly()?"♥":"♡"); favorite.setSelected(repo.favoritesOnly());
         layoutButton.setContentDescription("Ansicht wechseln · "+(layout==-2?"2 untereinander":layout+" Kameras"));
+        if(restoreSelection){
+            focusedCamera=repo.selectedCamera();
+            page=repo.selectedPage();
+            for(int i=0;i<cameras.size();i++){
+                if(!cameras.get(i).id.equals(focusedCamera))continue;
+                page=i/CameraPages.size(layout);
+                break;
+            }
+        }
         int count=CameraPages.count(cameras.size(),layout); page=Math.max(0,Math.min(page,count-1));
         empty.setText(repo.favoritesOnly()?"Keine aktiven Favoriten\nKameras unter ⚙ als Favorit markieren oder ♥ ausschalten.":"Keine aktiven Kameras\nKameras unter ⚙ hinzufügen oder aktivieren.");
         empty.setVisibility(count==0?View.VISIBLE:View.GONE);
@@ -87,17 +115,45 @@ public final class MainActivity extends ViewerActivity {
             GridLayout grid=new GridLayout(this); grid.setColumnCount(CameraPages.columns(layout)); grid.setRowCount((CameraPages.size(layout)+CameraPages.columns(layout)-1)/CameraPages.columns(layout));
             grids.add(grid); strip.addView(grid,new LinearLayout.LayoutParams(width,-1));
         }
-        render(); pager.scrollTo(page*width,0); schedule();
+        render();
+        if(restoreSelection)restoreGridAfterLayout();
+        else pager.scrollTo(page*width,0);
+        schedule();
+    }
+    private void restoreGridAfterLayout() {
+        pager.addOnLayoutChangeListener(new View.OnLayoutChangeListener(){
+            @Override public void onLayoutChange(View view,int l,int t,int r,int b,int oldL,int oldT,int oldR,int oldB){
+                pager.removeOnLayoutChangeListener(this);
+                pager.post(()->{
+                    if(!resumed||!restoreSelection)return;
+                    pager.scrollTo(page*width,0);
+                    for(StreamTileView stream:streams){
+                        if(stream.cameraId().equals(focusedCamera)){
+                            stream.requestFocus();
+                            break;
+                        }
+                    }
+                    restoreSelection=false;
+                });
+            }
+        });
     }
     private void render() {
+        rendering=true;
         release(); int size=CameraPages.size(layout),cols=CameraPages.columns(layout);
         for(int p=0;p<grids.size();p++) {
             GridLayout grid=grids.get(p); grid.removeAllViews();
             for(int i=0;i<size;i++) {
                 int index=p*size+i; View tile;
                 if(index<cameras.size() && p==page && resumed) {
-                    Camera c=cameras.get(index); StreamTileView live=new StreamTileView(this,c); live.setOnClickListener(v->startActivity(new Intent(this,PlayerActivity.class).putExtra(PlayerActivity.EXTRA_IP,c.id))); streams.add(live); tile=live;
-                    live.setOnFocusChangeListener((v,focused)->{if(focused){focusedCamera=c.id;applyAudio();}});
+                    Camera c=cameras.get(index); StreamTileView live=new StreamTileView(this,c,repo.preferredViewport(c.id)); live.setOnClickListener(v->openCamera(c)); streams.add(live); tile=live;
+                    live.setOnFocusChangeListener((v,focused)->{
+                        if(focused&&!rendering&&!restoreSelection){
+                            focusedCamera=c.id;
+                            repo.saveGridSelection(c.id,page);
+                            applyAudio();
+                        }
+                    });
                 } else {
                     TextView label=Ui.text(this,index<cameras.size()?cameras.get(index).name:"Freier Platz",16,ViewerStyle.MUTED); label.setGravity(Gravity.CENTER); label.setBackgroundResource(R.drawable.tile_border); label.setFocusable(true); tile=label;
                 }
@@ -115,17 +171,30 @@ public final class MainActivity extends ViewerActivity {
         boolean focusVisible=false;for(StreamTileView stream:streams)if(stream.cameraId().equals(focusedCamera))focusVisible=true;
         if(!focusVisible)focusedCamera=streams.isEmpty()?"":streams.get(0).cameraId();applyAudio();
         counter.setText(grids.isEmpty()?"0 / 0":(page+1)+" / "+grids.size());
+        rendering=false;
+    }
+    private void openCamera(Camera camera) {
+        repo.saveGridSelection(camera.id,page);
+        restoreOnReturn=true;
+        startActivity(new Intent(this,PlayerActivity.class).putExtra(PlayerActivity.EXTRA_IP,camera.id));
     }
     private void changePage(int target,boolean focus,boolean wrap) {
         if(grids.isEmpty() || !resumed) return;
         int dest=wrap?Math.floorMod(target,grids.size()):Math.max(0,Math.min(target,grids.size()-1));
-        if(dest!=page) {page=dest; render();}
+        if(dest!=page) {
+            page=dest;
+            render();
+            if(!wrap)repo.saveGridSelection(focusedCamera,page);
+        }
         pager.smoothScrollTo(page*width,0);
         if(focus && !streams.isEmpty()) streams.get(0).requestFocus();
         schedule();
     }
     private void schedule() {handler.removeCallbacks(automatic); if(resumed && repo.autoScroll() && grids.size()>1) handler.postDelayed(automatic,repo.scrollSeconds()*1000L);}
-    @Override public boolean dispatchKeyEvent(KeyEvent event) {if(event.getAction()==KeyEvent.ACTION_DOWN) schedule(); return super.dispatchKeyEvent(event);}
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if(event.getAction()==KeyEvent.ACTION_DOWN)schedule();
+        return super.dispatchKeyEvent(event);
+    }
     private void release() { for(StreamTileView stream:streams) stream.release(); streams.clear(); }
     private void applyAudio(){
         List<String> visible=new ArrayList<>();for(StreamTileView stream:streams)if(stream.supportsAudio())visible.add(stream.cameraId());

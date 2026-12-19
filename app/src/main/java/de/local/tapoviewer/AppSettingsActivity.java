@@ -60,6 +60,8 @@ public final class AppSettingsActivity extends ViewerActivity {
         for(Camera c:repo.loadCameras())if(c.enabled){labels.add("Vollbild · "+c.name);values.add("camera:"+c.id);}
         Spinner start=Ui.select(left,"Beim App-Start",labels.get(Math.max(0,values.indexOf(repo.option("start","")))),labels.toArray(new String[0]));start.setOnItemSelectedListener(listener(p->repo.setOption("start",values.get(p))));
         open(left,"Gespeicherte Ansichten bearbeiten",ViewsActivity.class);
+        Ui.toggle(left,"Zoom und Bildposition merken",repo.rememberViewport())
+                .setOnCheckedChangeListener((button,enabled)->repo.rememberViewport(enabled));
         heading(right,"Ton im Raster");
         List<String> audioLabels=new ArrayList<>(Arrays.asList("Stumm","Ton folgt der markierten Kamera")),audioValues=new ArrayList<>(Arrays.asList("off","focus"));
         for(Camera c:repo.loadCameras())if(c.enabled&&!"MJPEG".equals(c.protocol)){audioLabels.add("Nur "+c.name+" (wenn sichtbar)");audioValues.add("camera:"+c.id);}

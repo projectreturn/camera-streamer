@@ -134,6 +134,115 @@ public class PlayerRemoteDeviceTest {
             key(KeyEvent.KEYCODE_BACK);assertEquals(0,field("zoomIndex"));assertNotNull(repo.loadViewport(camera.id));assertNull(repo.loadViewport("unrelated-camera"));
         } finally {isolated.getSharedPreferences("camera_configuration",0).edit().clear().commit();}
     }
+    @Test public void remembersZoomAndPanAutomaticallyUnlessDisabled() throws Exception {
+        Context isolated=new ContextWrapper(context){
+            @Override public Context getApplicationContext(){return this;}
+            @Override public SharedPreferences getSharedPreferences(String name,int mode){
+                return context.getSharedPreferences("automatic_viewport_test_"+name,mode);
+            }
+        };
+        SharedPreferences store=isolated.getSharedPreferences("camera_configuration",0);
+        store.edit().clear().commit();
+        CameraRepository repo=new CameraRepository(isolated);
+        Field setting=PlayerActivity.class.getDeclaredField("preferences");
+        setting.setAccessible(true);
+        instrumentation.runOnMainSync(()->{
+            try{setting.set(screen,repo);}catch(IllegalAccessException e){throw new AssertionError(e);}
+        });
+        try {
+            assertTrue(repo.rememberViewport());
+            Camera camera=(Camera)field("camera");
+            key(KeyEvent.KEYCODE_CHANNEL_UP);
+            key(KeyEvent.KEYCODE_DPAD_RIGHT);
+            key(KeyEvent.KEYCODE_DPAD_DOWN);
+            call("flushAutomaticViewport");
+            CameraRepository.SavedViewport saved=repo.preferredViewport(camera.id);
+            assertNotNull(saved);
+            assertEquals(1,saved.zoomIndex);
+            assertTrue(saved.x<0);
+            assertTrue(saved.y<0);
+            assertNull(repo.preferredViewport("unrelated-camera"));
+            key(KeyEvent.KEYCODE_BACK);
+            assertEquals(0,field("zoomIndex"));
+            call("restoreSavedViewport");
+            assertEquals(1,field("zoomIndex"));
+            assertTrue((Float)field("offsetX")<0);
+            assertTrue((Float)field("offsetY")<0);
+            repo.rememberViewport(false);
+            assertNull(repo.preferredViewport(camera.id));
+            call("resetZoom");
+            key(KeyEvent.KEYCODE_CHANNEL_UP);
+            key(KeyEvent.KEYCODE_CHANNEL_UP);
+            call("flushAutomaticViewport");
+            repo.rememberViewport(true);
+            assertEquals(1,repo.preferredViewport(camera.id).zoomIndex);
+        } finally {
+            store.edit().clear().commit();
+        }
+    }
+    @Test public void longOkWithoutZoomSavesCenteredPositionAndKeepsLiveView() throws Exception {
+        Context isolated=new ContextWrapper(context){
+            @Override public Context getApplicationContext(){return this;}
+            @Override public SharedPreferences getSharedPreferences(String name,int mode){
+                return context.getSharedPreferences("normal_viewport_test_"+name,mode);
+            }
+        };
+        SharedPreferences store=isolated.getSharedPreferences("camera_configuration",0);
+        store.edit().clear().commit();
+        CameraRepository repo=new CameraRepository(isolated);
+        Camera camera=(Camera)field("camera");
+        repo.saveViewport(camera.id,2,-0.5f,0.25f);
+        Field setting=PlayerActivity.class.getDeclaredField("preferences");
+        setting.setAccessible(true);
+        instrumentation.runOnMainSync(()->{
+            try{setting.set(screen,repo);}catch(IllegalAccessException e){throw new AssertionError(e);}
+        });
+        Instrumentation.ActivityMonitor monitor=instrumentation.addMonitor(CameraEditorActivity.class.getName(),null,false);
+        try {
+            instrumentation.runOnMainSync(()->screen.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_DPAD_CENTER)));
+            Thread.sleep(850);
+            keyUpOk();
+            CameraRepository.SavedViewport saved=repo.loadViewport(camera.id);
+            assertNotNull(saved);
+            assertEquals(0,saved.zoomIndex);
+            assertEquals(0f,saved.x,0f);
+            assertEquals(0f,saved.y,0f);
+            assertEquals(0,monitor.getHits());
+            assertEquals(View.GONE,((View)field("controls")).getVisibility());
+        } finally {
+            instrumentation.removeMonitor(monitor);
+            store.edit().clear().commit();
+        }
+    }
+    @Test public void previewCentersSavedZoomAndLeavesOverlaysUnchanged() throws Exception {
+        Camera camera=(Camera)field("camera");
+        CameraRepository.SavedViewport saved=new CameraRepository.SavedViewport(2,-0.5f,0.25f);
+        instrumentation.runOnMainSync(()->{
+            StreamTileView tile=new StreamTileView(screen,camera,saved);
+            tile.measure(View.MeasureSpec.makeMeasureSpec(640,View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(360,View.MeasureSpec.EXACTLY));
+            tile.layout(0,0,640,360);
+            ViewGroup video=(ViewGroup)tile.getChildAt(0);
+            View surface=video.getChildAt(0);
+            assertEquals(2f,surface.getScaleX(),0f);
+            assertEquals(2f,surface.getScaleY(),0f);
+            assertEquals(0f,surface.getTranslationX(),0f);
+            assertEquals(0f,surface.getTranslationY(),0f);
+            assertEquals(video.getWidth()/2f,(surface.getLeft()+surface.getRight())/2f,0.5f);
+            assertEquals(video.getHeight()/2f,(surface.getTop()+surface.getBottom())/2f,0.5f);
+            assertTrue(video.getClipChildren());
+            for(int i=1;i<tile.getChildCount();i++){
+                View overlay=tile.getChildAt(i);
+                assertEquals(1f,overlay.getScaleX(),0f);
+                assertEquals(0f,overlay.getTranslationX(),0f);
+                assertEquals(0f,overlay.getTranslationY(),0f);
+            }
+        });
+    }
+    private void keyUpOk(){
+        instrumentation.runOnMainSync(()->screen.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP,KeyEvent.KEYCODE_DPAD_CENTER)));
+        instrumentation.waitForIdleSync();
+    }
     private void call(String name) throws Exception {Method m=PlayerActivity.class.getDeclaredMethod(name); m.setAccessible(true); instrumentation.runOnMainSync(()->{try{m.invoke(screen);}catch(Exception e){throw new RuntimeException(e);}}); instrumentation.waitForIdleSync();}
     private Object field(String name) throws Exception {Field f=PlayerActivity.class.getDeclaredField(name); f.setAccessible(true); return f.get(screen);}
     private void key(int code){instrumentation.runOnMainSync(()->{screen.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN,code)); screen.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP,code));}); instrumentation.waitForIdleSync();}

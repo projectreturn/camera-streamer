@@ -149,29 +149,62 @@ public final class CameraRepository {
     public void saveNamedViewport(String id,String name,int zoom,float x,float y){if(name==null||name.trim().isEmpty()||name.length()>80)throw new IllegalArgumentException("Positionsname muss 1 bis 80 Zeichen haben");try{JSONObject all=new JSONObject(option("positions","{}"));JSONObject views=all.optJSONObject(id);if(views==null)views=new JSONObject();if(views.length()>=32&&!views.has(name))throw new IllegalArgumentException("Maximal 32 Positionen pro Kamera");saveViewport(id,zoom,x,y);SavedViewport saved=loadViewport(id);JSONObject view=new JSONObject();view.put("zoom",saved.zoomIndex);view.put("x",saved.x);view.put("y",saved.y);views.put(name,view);all.put(id,views);setOption("positions",all.toString());}catch(Exception e){throw new IllegalArgumentException("Position konnte nicht gespeichert werden",e);}}
     public JSONObject positions(String id){try{JSONObject all=new JSONObject(option("positions","{}"));JSONObject result=all.optJSONObject(id);return result==null?new JSONObject():result;}catch(Exception e){return new JSONObject();}}
     public void restoreSettings(JSONObject settings){SharedPreferences.Editor edit=prefs.edit();java.util.Iterator<String> keys=settings.keys();while(keys.hasNext()){String key=keys.next();Object v=settings.opt(key);if(v instanceof Boolean)edit.putBoolean(key,(Boolean)v);else if(v instanceof Number)edit.putInt(key,((Number)v).intValue());else if(v instanceof String)edit.putString(key,(String)v);}edit.apply();}
+    public String selectedCamera() { return prefs.getString("grid_selected_camera",""); }
+    public int selectedPage() { return prefs.getInt("grid_selected_page",0); }
+    public void selectCamera(String id) { prefs.edit().putString("grid_selected_camera",id).apply(); }
+    public void saveGridSelection(String id,int page) {
+        prefs.edit().putString("grid_selected_camera",id).putInt("grid_selected_page",page).apply();
+    }
+    public boolean rememberViewport() { return Boolean.parseBoolean(option("remember_viewport","true")); }
+    public void rememberViewport(boolean enabled) { setOption("remember_viewport",String.valueOf(enabled)); }
+    public SavedViewport preferredViewport(String id) {
+        SavedViewport automatic=rememberViewport()?loadViewport("camera_auto_viewports",id):null;
+        return automatic!=null?automatic:loadViewport(id);
+    }
+    public synchronized void saveAutomaticViewport(String id,int zoomIndex,float x,float y) {
+        saveViewport("camera_auto_viewports",id,zoomIndex,x,y);
+    }
     public synchronized void saveViewport(String id,int zoomIndex,float x,float y) {
-        if(id==null||id.isEmpty()||zoomIndex<0||zoomIndex>5||Float.isNaN(x)||Float.isInfinite(x)||Float.isNaN(y)||Float.isInfinite(y)) throw new IllegalArgumentException("Ungültige Bildposition");
+        saveViewport("camera_viewports",id,zoomIndex,x,y);
+        removeViewport("camera_auto_viewports",id);
+    }
+    private void saveViewport(String key,String id,int zoomIndex,float x,float y) {
+        if(id==null||id.isEmpty()||zoomIndex<0||zoomIndex>SavedViewport.MAX_ZOOM_INDEX||Float.isNaN(x)||Float.isInfinite(x)||Float.isNaN(y)||Float.isInfinite(y)) throw new IllegalArgumentException("Ungültige Bildposition");
         try {
-            JSONObject all=new JSONObject(prefs.getString("camera_viewports","{}"));
+            JSONObject all=new JSONObject(prefs.getString(key,"{}"));
             JSONObject view=new JSONObject();view.put("zoom",zoomIndex);view.put("x",Math.max(-1,Math.min(1,x)));view.put("y",Math.max(-1,Math.min(1,y)));all.put(id,view);
-            prefs.edit().putString("camera_viewports",all.toString()).apply();
+            prefs.edit().putString(key,all.toString()).apply();
         } catch(org.json.JSONException e){throw new IllegalStateException("Bildposition konnte nicht gespeichert werden",e);}
     }
     public synchronized SavedViewport loadViewport(String id) {
+        return loadViewport("camera_viewports",id);
+    }
+    private synchronized SavedViewport loadViewport(String key,String id) {
         if(id==null) return null;
         try {
-            JSONObject view=new JSONObject(prefs.getString("camera_viewports","{}")).optJSONObject(id); if(view==null)return null;
+            JSONObject view=new JSONObject(prefs.getString(key,"{}")).optJSONObject(id); if(view==null)return null;
             int zoom=view.getInt("zoom");float x=(float)view.getDouble("x"),y=(float)view.getDouble("y");
-            if(zoom<0||zoom>5||Float.isNaN(x)||Float.isInfinite(x)||Float.isNaN(y)||Float.isInfinite(y))return null;
+            if(zoom<0||zoom>SavedViewport.MAX_ZOOM_INDEX||Float.isNaN(x)||Float.isInfinite(x)||Float.isNaN(y)||Float.isInfinite(y))return null;
             return new SavedViewport(zoom,Math.max(-1,Math.min(1,x)),Math.max(-1,Math.min(1,y)));
         } catch(Exception ignored){return null;}
     }
     public synchronized void clearViewport(String id) {
+        removeViewport("camera_viewports",id);
+        removeViewport("camera_auto_viewports",id);
+    }
+    private void removeViewport(String key,String id) {
         if(id==null)return;
-        try {JSONObject all=new JSONObject(prefs.getString("camera_viewports","{}"));all.remove(id);prefs.edit().putString("camera_viewports",all.toString()).apply();}catch(Exception ignored){}
+        try {
+            JSONObject all=new JSONObject(prefs.getString(key,"{}"));
+            if(all.remove(id)!=null)prefs.edit().putString(key,all.toString()).apply();
+        }catch(Exception ignored){}
     }
     public static final class SavedViewport {
+        private static final float[] SCALES={1f,1.5f,2f,3f,4f,5f};
+        static final int MAX_ZOOM_INDEX=SCALES.length-1;
         public final int zoomIndex;public final float x,y;
         SavedViewport(int zoomIndex,float x,float y){this.zoomIndex=zoomIndex;this.x=x;this.y=y;}
+        static float scaleAt(int index){return SCALES[index];}
+        static float panLimit(int size,int index){return size*(scaleAt(index)-1f)/2f;}
     }
 }

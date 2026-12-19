@@ -25,7 +25,6 @@ public final class PlayerActivity extends ViewerActivity {
     public static final String EXTRA_IP = "camera_ip";
     public static final String EXTRA_NAME = "camera_name";
     public static final String EXTRA_STREAM = "camera_stream";
-    private static final float[] ZOOM_LEVELS = {1f, 1.5f, 2f, 3f, 4f, 5f};
 
     private ExoPlayer player;
     private PlayerView playerView;
@@ -67,10 +66,14 @@ public final class PlayerActivity extends ViewerActivity {
     private TextView technicalText;
     private String videoDecoder="",audioDecoder="";
     private android.window.OnBackInvokedCallback backCallback;
-    private boolean okHeld,okSaved;
+    private boolean okHeld,okLongActionDone;
     private CameraRepository.SavedViewport pendingViewport;
-    private final Runnable saveHeldOk=()->{
-        if(okHeld && zoomIndex>0 && controls.getVisibility()!=View.VISIBLE){okSaved=true;saveCurrentViewport();}
+    private CameraRepository.SavedViewport viewportToSave;
+    private final Runnable saveAutomaticViewport=this::flushAutomaticViewport;
+    private final Runnable handleHeldOk=()->{
+        if(!okHeld||camera==null||controls.getVisibility()==View.VISIBLE)return;
+        okLongActionDone=true;
+        saveCurrentViewport();
     };
     private final android.os.Handler overlays=new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable hideChrome=this::hideControls;
@@ -155,7 +158,7 @@ public final class PlayerActivity extends ViewerActivity {
         control(controls,"HD / SD","Hauptstream / Nebenstream wechseln",this::changeQuality);
         control(controls,"−","Verkleinern",()->changeZoom(-1));
         control(controls,"＋","Vergrößern",()->changeZoom(1));
-        control(controls,"↺","Normalzoom",this::resetZoom);
+        control(controls,"↺","Normalzoom",()->{resetZoom();rememberCurrentViewport();});
         control(controls,"▣","Schnappschuss speichern",this::snapshot);
         recordButton=control(controls,"●","Aufnahme starten oder stoppen",this::record);
         control(controls,"⟳","Neu verbinden",this::startPlayer);
@@ -197,6 +200,7 @@ public final class PlayerActivity extends ViewerActivity {
             else return false;
             clampOffsets();
             applyTransform();
+            rememberCurrentViewport();
             return true;
         }
         return false;
@@ -204,8 +208,9 @@ public final class PlayerActivity extends ViewerActivity {
 
     private void changeZoom(int delta) {
         hideControls();
-        zoomIndex=Math.max(0,Math.min(ZOOM_LEVELS.length-1,zoomIndex+delta)); zoomConfirmed=false;
+        zoomIndex=Math.max(0,Math.min(CameraRepository.SavedViewport.MAX_ZOOM_INDEX,zoomIndex+delta)); zoomConfirmed=false;
         clampOffsets(); applyTransform();
+        rememberCurrentViewport();
     }
     private void resetZoom() { zoomIndex=0; offsetX=0; offsetY=0; zoomConfirmed=true; applyTransform(); root.requestFocus(); }
 
@@ -216,12 +221,12 @@ public final class PlayerActivity extends ViewerActivity {
         int code = event.getKeyCode();
         if((code==KeyEvent.KEYCODE_DPAD_CENTER || code==KeyEvent.KEYCODE_ENTER) && (okHeld || controls==null || controls.getVisibility()!=View.VISIBLE)) {
             if(event.getAction()==KeyEvent.ACTION_DOWN) {
-                if(!okHeld && event.getRepeatCount()==0){okHeld=true;okSaved=false;overlays.postDelayed(saveHeldOk,Math.max(600,android.view.ViewConfiguration.getLongPressTimeout()));}
-                if(okHeld && !okSaved && event.isLongPress()){overlays.removeCallbacks(saveHeldOk);saveHeldOk.run();}
+                if(!okHeld && event.getRepeatCount()==0){okHeld=true;okLongActionDone=false;overlays.postDelayed(handleHeldOk,Math.max(600,android.view.ViewConfiguration.getLongPressTimeout()));}
+                if(okHeld && !okLongActionDone && event.isLongPress()){overlays.removeCallbacks(handleHeldOk);handleHeldOk.run();}
                 return true;
             }
             if(event.getAction()==KeyEvent.ACTION_UP){
-                overlays.removeCallbacks(saveHeldOk);boolean shortPress=okHeld&&!okSaved&&!event.isCanceled();okHeld=false;
+                overlays.removeCallbacks(handleHeldOk);boolean shortPress=okHeld&&!okLongActionDone&&!event.isCanceled();okHeld=false;
                 if(shortPress){if(!zoomConfirmed){zoomConfirmed=true;updateInfo();}else showControls();}
                 return true;
             }
@@ -274,18 +279,44 @@ public final class PlayerActivity extends ViewerActivity {
     }
 
     private void saveCurrentViewport() {
-        if(root.getWidth()==0||root.getHeight()==0||zoomIndex==0)return;
-        float factor=(ZOOM_LEVELS[zoomIndex]-1)/2;
+        if(root.getWidth()==0||root.getHeight()==0)return;
+        float factor=(CameraRepository.SavedViewport.scaleAt(zoomIndex)-1)/2;
+        float x=factor==0?0:offsetX/(root.getWidth()*factor);
+        float y=factor==0?0:offsetY/(root.getHeight()*factor);
         try {
-            preferences.saveViewport(camera.id,zoomIndex,offsetX/(root.getWidth()*factor),offsetY/(root.getHeight()*factor));
+            cancelAutomaticViewport();
+            preferences.saveViewport(camera.id,zoomIndex,x,y);
             zoomConfirmed=true;updateInfo();Ui.toast(this,"Zoom und Bildposition für "+camera.name+" gespeichert");
         } catch(Exception e){Ui.toast(this,"Bildposition konnte nicht gespeichert werden");}
     }
-    private void restoreSavedViewport(){pendingViewport=preferences.loadViewport(camera.id);applyPendingViewport();}
+    private void restoreSavedViewport(){cancelAutomaticViewport();pendingViewport=preferences.preferredViewport(camera.id);applyPendingViewport();}
+
+    private void rememberCurrentViewport() {
+        if(!preferences.rememberViewport()||root.getWidth()==0||root.getHeight()==0)return;
+        float factor=(CameraRepository.SavedViewport.scaleAt(zoomIndex)-1)/2;
+        float x=factor==0?0:offsetX/(root.getWidth()*factor);
+        float y=factor==0?0:offsetY/(root.getHeight()*factor);
+        viewportToSave=new CameraRepository.SavedViewport(zoomIndex,x,y);
+        overlays.removeCallbacks(saveAutomaticViewport);
+        overlays.postDelayed(saveAutomaticViewport,250);
+    }
+    private void flushAutomaticViewport() {
+        CameraRepository.SavedViewport viewport=viewportToSave;
+        cancelAutomaticViewport();
+        if(viewport!=null&&preferences.rememberViewport()){
+            preferences.saveAutomaticViewport(camera.id,viewport.zoomIndex,viewport.x,viewport.y);
+        }
+    }
+    private void cancelAutomaticViewport() {
+        overlays.removeCallbacks(saveAutomaticViewport);
+        viewportToSave=null;
+    }
     private void applyPendingViewport(){
         if(pendingViewport==null||root.getWidth()==0||root.getHeight()==0)return;
         CameraRepository.SavedViewport saved=pendingViewport;pendingViewport=null;zoomIndex=saved.zoomIndex;zoomConfirmed=true;
-        float factor=(ZOOM_LEVELS[zoomIndex]-1)/2;offsetX=saved.x*root.getWidth()*factor;offsetY=saved.y*root.getHeight()*factor;clampOffsets();applyTransform();
+        offsetX=saved.x*CameraRepository.SavedViewport.panLimit(root.getWidth(),zoomIndex);
+        offsetY=saved.y*CameraRepository.SavedViewport.panLimit(root.getHeight(),zoomIndex);
+        clampOffsets();applyTransform();
     }
 
     private void showControls() {
@@ -334,15 +365,14 @@ public final class PlayerActivity extends ViewerActivity {
     }
 
     private void clampOffsets() {
-        float zoom = ZOOM_LEVELS[zoomIndex];
-        float maxX = root.getWidth() * (zoom - 1f) / 2f;
-        float maxY = root.getHeight() * (zoom - 1f) / 2f;
+        float maxX = CameraRepository.SavedViewport.panLimit(root.getWidth(),zoomIndex);
+        float maxY = CameraRepository.SavedViewport.panLimit(root.getHeight(),zoomIndex);
         offsetX = Math.max(-maxX, Math.min(maxX, offsetX));
         offsetY = Math.max(-maxY, Math.min(maxY, offsetY));
     }
 
     private void applyTransform() {
-        float zoom = ZOOM_LEVELS[zoomIndex];
+        float zoom = CameraRepository.SavedViewport.scaleAt(zoomIndex);
         playerView.animate().scaleX(zoom).scaleY(zoom).translationX(offsetX).translationY(offsetY).setDuration(160).start();
         if(mjpeg!=null) mjpeg.animate().scaleX(zoom).scaleY(zoom).translationX(offsetX).translationY(offsetY).setDuration(160).start();
         updateInfo();
@@ -350,7 +380,7 @@ public final class PlayerActivity extends ViewerActivity {
 
     private void updateInfo() {
         if (info == null) return;
-        info.setText((stream == 1 ? "HD" : "SD") + "   ⊕ " + ZOOM_LEVELS[zoomIndex] + "×" + (zoomConfirmed ? "" : "  ·  OK bestätigen"));
+        info.setText((stream == 1 ? "HD" : "SD") + "   ⊕ " + CameraRepository.SavedViewport.scaleAt(zoomIndex) + "×" + (zoomConfirmed ? "" : "  ·  OK bestätigen"));
         recordingBadge.setVisibility(isRecording() && controls.getVisibility()==View.VISIBLE?View.VISIBLE:View.GONE);
         showStreamInfo();
     }
@@ -459,14 +489,14 @@ public final class PlayerActivity extends ViewerActivity {
     }
 
     @Override protected void onStop() {
-        okHeld=false;okSaved=false;overlays.removeCallbacks(saveHeldOk);
+        okHeld=false;okLongActionDone=false;overlays.removeCallbacks(handleHeldOk);
         hideControls(); if(technicalDialog!=null) technicalDialog.dismiss(); overlays.removeCallbacksAndMessages(null);
         stopped=true;
         if(recorder!=null) { recorder.finish(); recorder=null; }
         releasePlayer();
         super.onStop();
     }
-    @Override protected void onPause(){okHeld=false;okSaved=false;overlays.removeCallbacks(saveHeldOk);super.onPause();}
+    @Override protected void onPause(){okHeld=false;okLongActionDone=false;overlays.removeCallbacks(handleHeldOk);flushAutomaticViewport();super.onPause();}
 
     private android.widget.Button control(android.widget.LinearLayout controls,String label,String description,Runnable action) {
         android.widget.Button button=Ui.button(this,label,action); button.setContentDescription(description);
@@ -490,6 +520,7 @@ public final class PlayerActivity extends ViewerActivity {
         if(enabled.size()<2) { Ui.toast(this,"Keine weitere aktive Kamera"); return; }
         int index=0; for(int i=0;i<enabled.size();i++) if(enabled.get(i).id.equals(camera.id)) index=i;
         Camera next=enabled.get((index+delta+enabled.size())%enabled.size());
+        preferences.selectCamera(next.id);
         startActivity(new android.content.Intent(this,PlayerActivity.class).putExtra(EXTRA_IP,next.id)); finish();
     }
     private void snapshot() {
@@ -524,7 +555,7 @@ public final class PlayerActivity extends ViewerActivity {
     private boolean isRecording(){return recorder!=null||originalRecorder!=null;}
     private void stopOriginalRecording(){recordingTap.recorder=null;if(originalRecorder!=null){recordingFinalizing=true;if(recordButton!=null)recordButton.setEnabled(false);OriginalRecorder current=originalRecorder;originalRecorder=null;current.finish();}}
     private void audioSettings(){hideControls();android.widget.LinearLayout form=Ui.column(this);form.setPadding(dp(20),dp(10),dp(20),dp(10));android.widget.Switch mute=Ui.toggle(form,"Stumm",camera.muted);android.widget.SeekBar volume=new android.widget.SeekBar(this);volume.setMax(100);volume.setProgress(camera.volume);Ui.add(form,volume,48);mute.setOnCheckedChangeListener((b,on)->{camera.muted=on;if(player!=null)player.setVolume(on?0:camera.volume/100f);preferences.upsert(camera);});volume.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(android.widget.SeekBar b){}public void onStopTrackingTouch(android.widget.SeekBar b){preferences.upsert(camera);}public void onProgressChanged(android.widget.SeekBar b,int value,boolean user){camera.volume=value;if(player!=null)player.setVolume(camera.muted?0:value/100f);}});new android.app.AlertDialog.Builder(this).setTitle("Ton · "+camera.name).setView(form).setPositiveButton("Schließen",(d,w)->preferences.upsert(camera)).show();}
-    private void positions(){hideControls();org.json.JSONObject positions=preferences.positions(camera.id);java.util.List<String> names=new java.util.ArrayList<>();java.util.Iterator<String> keys=positions.keys();while(keys.hasNext())names.add(keys.next());java.util.List<String> items=new java.util.ArrayList<>();items.add("Aktuellen Ausschnitt unter neuem Namen speichern");items.add("Gespeicherte Position löschen");items.addAll(names);new android.app.AlertDialog.Builder(this).setTitle("Bildpositionen · "+camera.name).setItems(items.toArray(new String[0]),(d,n)->{if(n==0){if(zoomIndex==0){Ui.toast(this,"Zuerst mit P+ vergrößern und den Ausschnitt wählen");return;}android.widget.EditText name=new android.widget.EditText(this);name.setSingleLine();name.setSelectAllOnFocus(true);name.setText("Position "+(names.size()+1));new android.app.AlertDialog.Builder(this).setTitle("Bildposition speichern").setView(name).setNegativeButton("Abbrechen",null).setPositiveButton("Speichern",(a,w)->{String label=name.getText().toString().trim();if(label.isEmpty())return;float factor=(ZOOM_LEVELS[zoomIndex]-1)/2;preferences.saveNamedViewport(camera.id,label,zoomIndex,offsetX/(root.getWidth()*factor),offsetY/(root.getHeight()*factor));Ui.toast(this,"Bildposition gespeichert");}).show();}else if(n==1){new android.app.AlertDialog.Builder(this).setTitle("Position löschen").setItems(names.toArray(new String[0]),(a,index)->{positions.remove(names.get(index));try{org.json.JSONObject all=new org.json.JSONObject(preferences.option("positions","{}"));all.put(camera.id,positions);preferences.setOption("positions",all.toString());}catch(Exception ignored){}}).show();}else{org.json.JSONObject v=positions.optJSONObject(names.get(n-2));if(v!=null){preferences.saveViewport(camera.id,v.optInt("zoom",0),(float)v.optDouble("x",0),(float)v.optDouble("y",0));restoreSavedViewport();}}}).show();}
+    private void positions(){hideControls();org.json.JSONObject positions=preferences.positions(camera.id);java.util.List<String> names=new java.util.ArrayList<>();java.util.Iterator<String> keys=positions.keys();while(keys.hasNext())names.add(keys.next());java.util.List<String> items=new java.util.ArrayList<>();items.add("Aktuellen Ausschnitt unter neuem Namen speichern");items.add("Gespeicherte Position löschen");items.addAll(names);new android.app.AlertDialog.Builder(this).setTitle("Bildpositionen · "+camera.name).setItems(items.toArray(new String[0]),(d,n)->{if(n==0){if(zoomIndex==0){Ui.toast(this,"Zuerst mit P+ vergrößern und den Ausschnitt wählen");return;}android.widget.EditText name=new android.widget.EditText(this);name.setSingleLine();name.setSelectAllOnFocus(true);name.setText("Position "+(names.size()+1));new android.app.AlertDialog.Builder(this).setTitle("Bildposition speichern").setView(name).setNegativeButton("Abbrechen",null).setPositiveButton("Speichern",(a,w)->{String label=name.getText().toString().trim();if(label.isEmpty())return;float factor=(CameraRepository.SavedViewport.scaleAt(zoomIndex)-1)/2;preferences.saveNamedViewport(camera.id,label,zoomIndex,offsetX/(root.getWidth()*factor),offsetY/(root.getHeight()*factor));Ui.toast(this,"Bildposition gespeichert");}).show();}else if(n==1){new android.app.AlertDialog.Builder(this).setTitle("Position löschen").setItems(names.toArray(new String[0]),(a,index)->{positions.remove(names.get(index));try{org.json.JSONObject all=new org.json.JSONObject(preferences.option("positions","{}"));all.put(camera.id,positions);preferences.setOption("positions",all.toString());}catch(Exception ignored){}}).show();}else{org.json.JSONObject v=positions.optJSONObject(names.get(n-2));if(v!=null){preferences.saveViewport(camera.id,v.optInt("zoom",0),(float)v.optDouble("x",0),(float)v.optDouble("y",0));restoreSavedViewport();}}}).show();}
     private void ptz() {
         if(camera.ptzUrl.isEmpty()||camera.profileToken.isEmpty()) { Ui.toast(this,"Zuerst ein ONVIF-Profil mit PTZ in den Kameraeinstellungen importieren. Feste Kameras unterstützen kein Schwenken."); return; }
         android.widget.LinearLayout controls=Ui.row(this);

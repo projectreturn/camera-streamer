@@ -19,6 +19,8 @@ import androidx.media3.ui.PlayerView;
 @androidx.annotation.OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)
 public final class StreamTileView extends FrameLayout {
     private final Camera camera;
+    private final float previewScale;
+    private final FrameLayout video;
     private final PlayerView playerView;
     private final TextView state;
     private final TextView badge;
@@ -35,9 +37,10 @@ public final class StreamTileView extends FrameLayout {
     public void setAudible(boolean enabled){audible=enabled&&supportsAudio();if(player!=null){player.setVolume(audible?Math.max(0,Math.min(100,camera.volume))/100f:0f);player.setAudioAttributes(androidx.media3.common.AudioAttributes.DEFAULT,audible);}}
     private final Runnable retryTask=()->{retryPending=false;restart();};
 
-    public StreamTileView(Context context, Camera camera) {
+    public StreamTileView(Context context, Camera camera, CameraRepository.SavedViewport viewport) {
         super(context);
         this.camera = camera;
+        previewScale=viewport==null?1f:CameraRepository.SavedViewport.scaleAt(viewport.zoomIndex);
         setFocusable(true);
         setClickable(true);
         setBackgroundResource(R.drawable.tile_border);
@@ -45,11 +48,15 @@ public final class StreamTileView extends FrameLayout {
         setPadding(dp(3), dp(3), dp(3), dp(3));
         setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
 
-        playerView = (PlayerView) android.view.LayoutInflater.from(context).inflate(R.layout.zoom_player, this, false);
+        video = new FrameLayout(context);
+        video.setClipChildren(true);
+        addView(video, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        playerView = (PlayerView) android.view.LayoutInflater.from(context).inflate(R.layout.zoom_player, video, false);
         playerView.setUseController(false);
         playerView.setResizeMode(camera.aspectMode==1?androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM:camera.aspectMode==2?androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH:androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT);
         playerView.setKeepContentOnPlayerReset(true);
-        addView(playerView, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        video.addView(playerView, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER));
+        applyPreviewZoom(playerView);
 
         state = overlay("Verbinde …", 16);
         state.setGravity(Gravity.CENTER);
@@ -74,7 +81,8 @@ public final class StreamTileView extends FrameLayout {
         released=false;
         SecureCredentialsStore.Credentials credentials = new SecureCredentialsStore(getContext()).load(camera.id);
         if(camera.protocol.equals("MJPEG")) {
-            mjpeg=new MjpegView(getContext()); addView(mjpeg,0,new LayoutParams(-1,-1)); playerView.setVisibility(GONE);
+            mjpeg=new MjpegView(getContext()); video.addView(mjpeg,0,new LayoutParams(-1,-1,Gravity.CENTER)); playerView.setVisibility(GONE);
+            applyPreviewZoom(mjpeg);
             mjpeg.start(camera,credentials,online->{
                 state.setVisibility(online?GONE:VISIBLE); badge.setText(online?"● Online":"● Offline");
                 badge.setTextColor(online?Color.rgb(48,216,139):Color.rgb(255,114,114));
@@ -123,10 +131,15 @@ public final class StreamTileView extends FrameLayout {
     private void restart() { if(released) return; release(); state.setVisibility(VISIBLE); state.setText("Verbinde neu …"); start(); }
     private void scheduleRetry(){if(released||retryPending||!new CameraRepository(getContext()).recover())return;retryPending=true;retry.postDelayed(retryTask,StreamHealth.retryDelay(attempts++));}
 
+    private void applyPreviewZoom(View stream) {
+        stream.setScaleX(previewScale);
+        stream.setScaleY(previewScale);
+    }
+
     public void release() {
         released=true; retry.removeCallbacksAndMessages(null);
         retryPending=false;
-        if(mjpeg!=null) { mjpeg.stop(); removeView(mjpeg); mjpeg=null; }
+        if(mjpeg!=null) { mjpeg.stop(); video.removeView(mjpeg); mjpeg=null; }
         if (player != null) {
             player.setVolume(0f);player.setAudioAttributes(androidx.media3.common.AudioAttributes.DEFAULT,false);
             playerView.setPlayer(null);
